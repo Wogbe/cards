@@ -4203,48 +4203,67 @@
       .catch(function () { clearTimeout(timer); return ''; });
   }
 
-  /* Asks is.gd for a tidy link. No account, no key. Gives up quickly and
-     quietly: a long link that works beats a short one that never arrives. */
+  /* Asks for a tidy link. No account, no key. is.gd only lets a web page read
+     its answer in the json format; the plain one is blocked by browsers. If it
+     is busy, da.gd is asked. Gives up quickly and quietly: a long link that
+     works beats a short one that never arrives. */
+  function askShort(address, read) {
+    var stop = new AbortController();
+    var timer = setTimeout(function () { stop.abort(); }, 5000);
+    return fetch(address, { signal: stop.signal })
+      .then(function (r) { return r.ok ? r.text() : ''; })
+      .then(function (t) {
+        clearTimeout(timer);
+        t = String(read(t) || '').trim();
+        return /^https:\/\/(is|da)\.gd\/[A-Za-z0-9_-]+$/.test(t) ? t : '';
+      })
+      .catch(function () { clearTimeout(timer); return ''; });
+  }
   function shorten(url) {
     /* Shorteners refuse very long addresses, so a photo-carrying link is not
        even offered to them. */
     if (url.length > 4500) return Promise.resolve('');
-    var stop = new AbortController();
-    var timer = setTimeout(function () { stop.abort(); }, 6000);
-    return fetch('https://is.gd/create.php?format=simple&url=' + encodeURIComponent(url), { signal: stop.signal })
-      .then(function (r) { return r.ok ? r.text() : ''; })
-      .then(function (t) {
-        clearTimeout(timer);
-        t = String(t || '').trim();
-        return /^https:\/\/is\.gd\/[A-Za-z0-9]+$/.test(t) ? t : '';
-      })
-      .catch(function () { clearTimeout(timer); return ''; });
+    var q = encodeURIComponent(url);
+    return askShort('https://is.gd/create.php?format=json&url=' + q, function (t) { return JSON.parse(t).shorturl; })
+      .then(function (s) { return s || askShort('https://da.gd/s?url=' + q, function (t) { return t; }); });
   }
 
   /* One place that builds, shows and copies the link, so the box always holds
-     exactly what the clipboard holds. */
+     exactly what the clipboard holds. The same card is only shortened once. */
+  var shortFor = {};
   function copyLink(d) {
     var url = cardUrl(d);
     rememberCard(d);
     renderSaved();
-    showLink(d, url, url.length > 4500
-      ? 'A photo inside the link makes it too long to shorten. Upload the photo instead for a short link.'
-      : 'Shortening the link...');
-    copyToClipboard(url, d);
-
-    if (url.length > 4500) return url;
-
-    shortenLinkly(url).then(function (tracked) {
-      return tracked || shorten(url);
-    }).then(function (short) {
-      if (!short) {
-        showLink(d, url, url.length.toLocaleString() + ' characters. The shortener did not answer, so this is the full link, which works just the same.');
-        return;
-      }
-      showLink(d, short, 'Shortened. The full link still works if you kept it.');
-      copyToClipboard(short, d, true);
+    if (url.length > 4500) {
+      showLink(d, url, 'The photo is riding inside the link, which makes it too long to shorten. Add a photo upload key under "Song and photo" for a short link.');
+      copyToClipboard(url, d);
+      return url;
+    }
+    showLink(d, url, 'Making it short...');
+    if ($('#linkbox')) $('#linkbox').value = 'Making it short...';
+    var made = shortFor[url] ? Promise.resolve(shortFor[url]) : shortenLinkly(url).then(function (tracked) { return tracked || shorten(url); });
+    var final = made.then(function (short) {
+      if (short) shortFor[url] = short;
+      showLink(d, short || url, short ? 'Short and ready to send.'
+        : 'The shortener did not answer, so this is the full link. It works just the same.');
+      return short || url;
     });
+    /* Handing the clipboard a promise keeps the tap's permission alive while
+       the short link is on its way, which Safari insists on. */
+    var late = function () { final.then(function (u) { copyToClipboard(u, d); }); };
+    try {
+      if (navigator.clipboard && navigator.clipboard.write && window.ClipboardItem) {
+        navigator.clipboard.write([new ClipboardItem({
+          'text/plain': final.then(function (u) { return new Blob([u], { type: 'text/plain' }); })
+        })]).then(function () { copied(d); }, late);
+      } else late();
+    } catch (e) { late(); }
     return url;
+  }
+  function copied(d) {
+    toast('Link copied. Send it to ' + (d.to || 'them'));
+    rain(70);
   }
 
   /* Puts one address everywhere at once: the box, the WhatsApp button and the
@@ -4259,11 +4278,8 @@
     $('#linkNote').textContent = note;
   }
 
-  function copyToClipboard(url, d, quiet) {
-    var done = function () {
-      toast(quiet ? 'Short link copied' : 'Link copied. Send it to ' + (d.to || 'them'));
-      if (!quiet) rain(70);
-    };
+  function copyToClipboard(url, d) {
+    var done = function () { copied(d); };
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(url).then(done, function () { manualCopy(url); });
     } else {
