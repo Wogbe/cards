@@ -866,6 +866,11 @@
   .shaker .say .pill { background: #FFFDF6; color: #131A4F; }
 
   .clip { display: flex; flex-direction: column; gap: 12px; padding: 16px; border-radius: 20px; background: #FFE3D8; color: #131A4F; --ink: #131A4F; --ink-soft: #5A4A63; --paper: #FFFDF6; --paper-2: #FFFDF6; --line: rgba(19,26,79,.2); }
+  .twin { background: #131A4F; color: #EEF0FF; border-radius: 16px; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+  .twin strong { font-family: var(--display); font-weight: 600; line-height: 1.25; }
+  .twin p { color: #D5DAFF; font-size: .9rem; line-height: 1.45; }
+  .twin .btn { background: #FFC93C; color: #131A4F; }
+  .twin .nudge input[type=text] { flex: 1 1 210px; width: auto; text-align: left; font-weight: 400; color: #131A4F; background: #FFFDF6; }
   #clipBody { display: flex; flex-direction: column; gap: 12px; }
   #clipPlayer iframe { display: block; width: 100%; border: 0; border-radius: 12px; }
   #clipPlayer:empty { display: none; }
@@ -1346,45 +1351,99 @@
       .catch(function () { clearTimeout(timer); return null; });
   }
   /* The song's name, asked of the people who host it. No key needed. */
-  function songTitle(token) {
+  function songName(token) {
     var spot = token.charAt(0) === 's';
     return getJSON(spot ? 'https://open.spotify.com/oembed?url=' + encodeURIComponent(songUrl(token))
       : 'https://noembed.com/embed?url=' + encodeURIComponent('https://www.youtube.com/watch?v=' + token.slice(2)))
-      .then(function (j) {
-        var t = (j && j.title) ? String(j.title) : '';
-        /* "(Official Video)", "[4K]" and friends only confuse the search. */
-        if (!spot) t = t.replace(/[\(\[][^\)\]]*(official|video|audio|lyric|visuali|remaster|4k|hd|mv)[^\)\]]*[\)\]]/ig, ' ').replace(/\b(official (music )?video|lyrics?( video)?|audio)\b/ig, ' ').replace(/\s+/g, ' ').trim();
-        return t;
+      .then(function (j) { return { title: String((j && j.title) || ''), by: spot ? '' : String((j && j.author_name) || '').replace(/ - Topic$|VEVO$/i, '') }; });
+  }
+  /* Video titles carry a lot besides the song. Several ways of asking, from
+     the most exact to the loosest. */
+  function searchesFor(name) {
+    var t = name.title.replace(/[\(\[][^\)\]]*(official|video|audio|lyric|visuali|remaster|4k|hd|mv|feat|ft\.)[^\)\]]*[\)\]]/ig, ' ')
+      .replace(/\b(official (music |lyric )?(video|audio|visuali[sz]er)|lyrics?( video)?|music video)\b/ig, ' ').replace(/\s+/g, ' ').trim();
+    var head = t.split(/\s[|\u2022\u00B7]\s|\s*\|\|?\s*/)[0].trim();
+    var bare = head.replace(/\s(feat\.?|ft\.?|featuring|with|by)\s.*$/i, '').trim();
+    var out = [], add = function (q) { q = q.replace(/\s+/g, ' ').trim(); if (q && out.indexOf(q) < 0) out.push(q); };
+    add(t);
+    if (name.by && plain(bare).indexOf(plain(name.by)) < 0) add(bare + ' ' + name.by);
+    add(head.replace(/\s[-\u2013]\s/, ' ')); add(bare.replace(/\s[-\u2013]\s/, ' ')); add(bare);
+    return out.slice(0, 5);
+  }
+  function findVersions(name) {
+    var whole = plain(name.title), by = plain(name.by + ' ' + name.title), qs = searchesFor(name);
+    var next = function (i) {
+      if (i >= qs.length) return Promise.resolve([]);
+      return getJSON('https://lrclib.net/api/search?q=' + encodeURIComponent(qs[i])).then(function (list) {
+        var got = {}, V = [];
+        (Array.isArray(list) ? list : []).forEach(function (x) {
+          if (!x || !x.syncedLyrics || !x.duration) return;
+          var n = plain(x.trackName);
+          if (!n || (whole.indexOf(n) < 0 && n.indexOf(whole) < 0)) return;
+          var marks = chorusTimes(x.syncedLyrics, x.trackName, x.duration), k = Math.round(x.duration / 3);
+          if (!marks.length) return;
+          var fits = plain(x.artistName).split(' ').some(function (w) { return w.length > 2 && by.indexOf(w) > -1; }) ? 5 : 1;
+          if (got[k]) { got[k].n += fits; return; }
+          got[k] = { who: String(x.artistName || ''), name: String(x.trackName || ''), dur: x.duration, marks: marks, n: fits };
+          V.push(got[k]);
+        });
+        return V.length ? V.slice(0, 8) : next(i + 1);
       });
+    };
+    return next(0);
   }
 
-  function startPicking(token) {
+  /* carry: what was already known, when a Spotify song is swapped for the same
+     one on YouTube. */
+  function startPicking(token, carry) {
     stopPicker();
-    pick = { token: token, title: '', marks: [], versions: [], at: 0, dur: 0, pos: 0, real: false, ctl: null, yt: null, tick: null, looked: false };
+    pick = { token: token, name: null, marks: [], versions: [], at: 0, dur: 0, pos: 0, real: false, ctl: null, yt: null, tick: null, looked: false, auto: carry ? carry.auto : null };
+    drawTwin();
     drawClip();
     if (!token) { if ($('#clipPlayer')) $('#clipPlayer').innerHTML = ''; return; }
     mountPicker(token);
     if (/^s:(playlist|album|episode)/.test(token)) { pick.looked = true; drawClip(); return; }
-    songTitle(token).then(function (t) {
+    (carry && carry.name ? Promise.resolve(carry.name) : songName(token)).then(function (name) {
       if (pick.token !== token) return;
-      pick.title = t;
-      if (!t) { pick.looked = true; drawClip(); return; }
-      return getJSON('https://lrclib.net/api/search?q=' + encodeURIComponent(t)).then(function (list) {
+      pick.name = name;
+      if (!name.title) { pick.looked = true; drawClip(); return; }
+      drawTwin();
+      return (carry && carry.versions && carry.versions.length ? Promise.resolve(carry.versions) : findVersions(name)).then(function (V) {
         if (pick.token !== token) return;
         pick.looked = true;
-        var got = {}, V = [];
-        (Array.isArray(list) ? list : []).forEach(function (x) {
-          if (!x || !x.syncedLyrics || !x.duration) return;
-          var marks = chorusTimes(x.syncedLyrics, x.trackName, x.duration), k = Math.round(x.duration / 3);
-          if (!marks.length) return;
-          if (got[k]) { got[k].n++; return; }
-          got[k] = { who: String(x.artistName || ''), name: String(x.trackName || ''), dur: x.duration, marks: marks, n: 1 };
-          V.push(got[k]);
-        });
-        pick.versions = V.slice(0, 8);
+        pick.versions = V;
         chooseVersion(bestVersion(), true);
       });
     });
+  }
+  /* Spotify gives anyone it does not know its own short preview, and a preview
+     cannot be told where to start. The same song on YouTube can. */
+  function drawTwin() {
+    var box = $('#clipTwin');
+    if (!box) return;
+    if (!draft.song || draft.song.charAt(0) !== 's') { box.innerHTML = ''; box.hidden = true; return; }
+    box.hidden = false;
+    var name = pick.name && pick.name.title, v = pick.versions[pick.at];
+    var q = name ? name + (v ? ' ' + v.who.split(/[,/&\u3001]| feat/)[0] : '') : '';
+    if (!$('#twinIn')) {
+      box.innerHTML = '<strong>Spotify will not play the part you pick for most people</strong>' +
+        '<p>It gives them its own short preview instead. Add the same song from YouTube and your part plays for everyone.</p>' +
+        '<div class="nudge"><a class="btn sm" id="twinFind" target="_blank" rel="noopener">1. Find it on YouTube</a>' +
+        '<input type="text" id="twinIn" placeholder="2. Paste the YouTube link here" aria-label="YouTube link for the same song"></div>';
+      $('#twinIn').addEventListener('input', function (e) {
+        var t = songToken(e.target.value);
+        if (!t) return;
+        if (t.charAt(0) !== 'y') { toast('That one is Spotify too. Paste a YouTube link.'); return; }
+        var carry = { name: pick.name, versions: pick.versions, auto: pick.auto };
+        draft.song = t;
+        $('#f-song').value = songUrl(t);
+        songNote($('#f-song').value);
+        save();
+        startPicking(t, carry);
+        toast('Swapped to YouTube. Press "Hear it" to check the spot.');
+      });
+    }
+    $('#twinFind').href = 'https://www.youtube.com/results?search_query=' + encodeURIComponent(q || 'song');
   }
   /* The recording that matches the player's length, or else the commonest. */
   function bestVersion() {
@@ -1404,6 +1463,7 @@
       if (!pick.real) pick.dur = v.dur;
       if (!gently || !draft.start || draft.start === pick.auto) setStart(v.marks[0], true);
     }
+    drawTwin();
     drawClip();
   }
   function setStart(sec, auto) {
@@ -1572,9 +1632,13 @@
     else if (!pick.looked) say = 'Looking for the chorus... ';
     else if (!pick.marks.length) say = 'The chorus could not be found for this one. Press play, then move the slider to the part you love. ';
     if (spot) say += pick.sample
-      ? 'You are hearing Spotify\u2019s own 30-second sample, because this browser is not signed in to Spotify. Your start time is saved.'
-      : 'People signed in to Spotify hear the part you picked. Everyone else hears the 30 seconds Spotify chose. For the same part for everyone, use a YouTube link.';
-    else say += 'Everyone hears the part you picked. YouTube may show an advert first.';
+      ? 'What you just heard is Spotify\u2019s own preview, not your part. Your part needs the YouTube link above.'
+      : 'Only people signed in to Spotify hear this part.';
+    else {
+      var v = pick.versions[pick.at];
+      if (v && pick.real && Math.abs(v.dur - pick.dur) > 8) say += 'This video is not the same length as the recording, so the chorus may be a little off. Press "Hear it" and adjust. ';
+      say += 'Everyone hears the part you picked. YouTube may show an advert first.';
+    }
     n.textContent = say;
   }
 
@@ -2398,6 +2462,10 @@
     try {
       spotifyApi.createController(box, { uri: want.uri, width: '100%', height: 152 }, function (ctl) {
         spotifyCtl = ctl;
+        /* Their frame waits to be scrolled to. A song below a long letter
+           would never start. */
+        var fr = document.querySelector('#songBox iframe');
+        if (fr) fr.loading = 'eager';
         var press = function () { try { ctl.play(); } catch (e) { /* the nudge below */ } };
         ctl.addListener('ready', function () { press(); setTimeout(function () { if (!started) press(); }, 900); });
         ctl.addListener('playback_update', function (e) {
@@ -3649,7 +3717,7 @@
             '<span class="hint" id="songNote"></span>' +
             '<div id="songSwap"></div>' +
           '</div>' +
-          '<div class="clip" id="clipBox" hidden><span class="lbl">Which part plays?</span><div id="clipPlayer"></div><div id="clipBody"></div></div>' +
+          '<div class="clip" id="clipBox" hidden><span class="lbl">Which part plays?</span><div class="twin" id="clipTwin" hidden></div><div id="clipPlayer"></div><div id="clipBody"></div></div>' +
           '<div class="field"><label class="lbl" for="f-reply">Reply to</label>' +
             '<input type="text" id="f-reply" maxlength="60" placeholder="233241234567 or you@email.com">' +
             '<span class="hint" id="replyNote">Adds a box where they can write back. A phone number needs its country code, no + or spaces.</span></div>' +
@@ -3786,6 +3854,7 @@
       save();
     });
     songNote(songIn.value.trim());
+    drawTwin();
     drawClip();
     if (tab === 'extras') showPicker();
 
@@ -3861,13 +3930,6 @@
     swap.innerHTML = '';
     n.textContent = !raw ? 'Plays when the letter opens. We look for the chorus, and you choose the part.'
       : !draft.song ? 'That is not a Spotify or YouTube link yet.' : '';
-    if (!draft.song || draft.song.charAt(0) !== 's') return;
-    var token = draft.song;
-    songTitle(token).then(function (title) {
-      if (!title || draft.song !== token || !swap.isConnected) return;
-      swap.innerHTML = '<a class="pill" target="_blank" rel="noopener" style="display:inline-block;color:inherit;text-decoration:none" href="' +
-        'https://www.youtube.com/results?search_query=' + encodeURIComponent(title) + '">Find “' + esc(title.slice(0, 32)) + '” on YouTube</a>';
-    });
   }
 
   /* A card with no name and no words is not a card yet. */
