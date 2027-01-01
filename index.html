@@ -865,6 +865,21 @@
   .shaker .say p { color: #131A4F; line-height: 1.35; font-weight: 700; }
   .shaker .say .pill { background: #FFFDF6; color: #131A4F; }
 
+  .clip { display: flex; flex-direction: column; gap: 12px; padding: 16px; border-radius: 20px; background: #FFE3D8; color: #131A4F; --ink: #131A4F; --ink-soft: #5A4A63; --paper: #FFFDF6; --paper-2: #FFFDF6; --line: rgba(19,26,79,.2); }
+  #clipBody { display: flex; flex-direction: column; gap: 12px; }
+  #clipPlayer iframe { display: block; width: 100%; border: 0; border-radius: 12px; }
+  #clipPlayer:empty { display: none; }
+  .track .lane { position: relative; height: 16px; border-radius: 9px; background: rgba(19,26,79,.16); overflow: hidden; }
+  .track .lane i { position: absolute; top: 0; bottom: 0; }
+  .track .part { background: #FFC93C; border-radius: 9px; min-width: 6px; transition: left .25s, width .25s; }
+  .track .mk { width: 3px; background: #E8452C; }
+  .track .now { width: 3px; background: #131A4F; }
+  .track input { display: block; width: 100%; margin: 4px 0 0; height: 28px; accent-color: #131A4F; }
+  .track .ends { display: flex; justify-content: space-between; font-size: .78rem; color: var(--ink-soft); }
+  .nudge { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .nudge input[type=text] { width: 76px; text-align: center; font-weight: 700; }
+  #clipVer { width: 100%; padding: 10px 12px; border-radius: 14px; border: 1.5px solid var(--line); background: #FFFDF6; color: #131A4F; }
+
   .side { display: flex; flex-direction: column; gap: 18px; position: sticky; top: 18px; min-width: 0; }
   .stage {
     position: relative; overflow: hidden; background: #0E1550; color: #EEF0FF; border: 0; border-radius: 28px; padding: 0 14px 16px; gap: 6px; box-shadow: none;
@@ -987,7 +1002,8 @@
     ink: "natural",
     seal: "initial",
     ps: "",
-    hink: ""
+    hink: "",
+    clip: "45"
   };
 
   var reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -1239,7 +1255,7 @@
     var m = String(token || '').match(/^s:(track|album|playlist|episode)\/([A-Za-z0-9]{10,40})$/);
     return m ? 'spotify:' + m[1] + ':' + m[2] : '';
   }
-  function songEmbed(token, start) {
+  function songEmbed(token, start, clip) {
     if (!token) return '';
     if (token.slice(0, 2) === 'y:') {
       var id = token.slice(2);
@@ -1247,7 +1263,7 @@
       var at = startSeconds(start);
       return '<div class="song"><span class="cap">Their song</span>' +
         '<iframe class="yt" src="https://www.youtube-nocookie.com/embed/' + id +
-        '?autoplay=1&playsinline=1&rel=0' + (at ? '&start=' + at : '') + '" title="Song" ' +
+        '?autoplay=1&playsinline=1&rel=0' + (at ? '&start=' + at : '') + (clipSeconds(clip) ? '&end=' + (at + clipSeconds(clip)) : '') + '" title="Song" ' +
         'allow="autoplay; accelerometer; clipboard-write; encrypted-media; picture-in-picture" allowfullscreen></iframe></div>';
     }
     if (token.slice(0, 2) === 's:') {
@@ -1262,6 +1278,317 @@
     var path = token.slice(2);
     return '<iframe src="https://open.spotify.com/embed/' + path + '" title="Song" height="152" ' +
       'allow="autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture"></iframe>';
+  }
+
+  /* ---------------- finding the chorus ---------------- */
+  /* Timed lyrics say when each line is sung. The chorus is the run of lines
+     that comes back most, with a nudge towards lines that carry the title.
+     Only the times are used; the words are never shown or kept. */
+  function plain(s) {
+    return String(s || '').toLowerCase().replace(/\(.*?\)|\[.*?\]/g, ' ').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  }
+  function chorusTimes(lrc, title, dur) {
+    var L = [], seen = {}, i, j;
+    String(lrc || '').split('\n').forEach(function (row) {
+      var m = row.match(/^\[(\d+):(\d+(?:\.\d+)?)\]\s*(.*)$/);
+      if (!m) return;
+      var w = plain(m[3]);
+      if (w) L.push({ t: (+m[1]) * 60 + (+m[2]), w: w });
+    });
+    if (L.length < 8) return [];
+    /* How many separate times each line comes round, not counting a line that
+       is simply sung twice in a row. */
+    L.forEach(function (l) {
+      var s = seen[l.w] || (seen[l.w] = []);
+      if (!s.length || l.t - s[s.length - 1] > 18) s.push(l.t);
+    });
+    var key = plain(String(title || '').split(/ - | \u2013 /)[0]);
+    var end = dur || L[L.length - 1].t + 10;
+    var score = function (at) {
+      var s = 0, used = {}, span = L[Math.min(L.length - 1, at + 3)].t - L[at].t;
+      if (span > 45) return 0;
+      for (j = at; j < at + 4 && j < L.length; j++) {
+        var n = Math.min(5, seen[L[j].w].length) - 1;
+        s += n * (used[L[j].w] ? .4 : 1) * (L[j].w.indexOf(' ') < 0 ? .4 : 1);
+        if (key && !used[L[j].w] && L[j].w.indexOf(key) > -1) s += n > 0 ? 1.6 : .4;
+        used[L[j].w] = 1;
+      }
+      return s;
+    };
+    var best = 0, S = [];
+    for (i = 0; i < L.length - 2; i++) { S[i] = score(i); if (L[i].t < end - 25 && S[i] > best) best = S[i]; }
+    if (best < 2) return [];
+    var at = -1;
+    for (i = 0; i < S.length; i++) if (S[i] >= best * .86 && L[i].t < end - 25) { at = i; break; }
+    /* Step on to the line that starts the run, not one that merely leads in. */
+    while (at < S.length - 1 && seen[L[at].w].length < 2) at++;
+    var out = [L[at].t];
+    for (i = at + 1; i < L.length; i++) {
+      if (L[i].t - out[out.length - 1] > 25 && L[i].t < end - 15 && (L[i].w === L[at].w) && S[i] >= best * .6) out.push(L[i].t);
+    }
+    return out.slice(0, 4).map(function (t) { return Math.max(0, Math.round(t - .8)); });
+  }
+
+  /* ---------------- which part of the song ---------------- */
+  /* Everything about the song being picked in the workshop. The sender hears
+     the real player, sees where the chorus falls, and chooses a start and a
+     length. Only those two numbers travel in the link. */
+  var CLIPS = [['20', '20 sec'], ['30', '30 sec'], ['45', '45 sec'], ['60', '1 min'], ['', 'Whole song']];
+  var pick = { token: '', title: '', marks: [], versions: [], at: 0, dur: 0, pos: 0, real: false, ctl: null, yt: null, tick: null, looked: false };
+  function clock(s) { s = Math.max(0, Math.round(s)); return Math.floor(s / 60) + ':' + ('0' + (s % 60)).slice(-2); }
+  function clipSeconds(v) { return /^\d{1,3}$/.test(String(v || '')) ? parseInt(v, 10) : 0; }
+
+  function getJSON(address) {
+    var stop = new AbortController(), timer = setTimeout(function () { stop.abort(); }, 8000);
+    return fetch(address, { signal: stop.signal })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (j) { clearTimeout(timer); return j; })
+      .catch(function () { clearTimeout(timer); return null; });
+  }
+  /* The song's name, asked of the people who host it. No key needed. */
+  function songTitle(token) {
+    var spot = token.charAt(0) === 's';
+    return getJSON(spot ? 'https://open.spotify.com/oembed?url=' + encodeURIComponent(songUrl(token))
+      : 'https://noembed.com/embed?url=' + encodeURIComponent('https://www.youtube.com/watch?v=' + token.slice(2)))
+      .then(function (j) {
+        var t = (j && j.title) ? String(j.title) : '';
+        /* "(Official Video)", "[4K]" and friends only confuse the search. */
+        if (!spot) t = t.replace(/[\(\[][^\)\]]*(official|video|audio|lyric|visuali|remaster|4k|hd|mv)[^\)\]]*[\)\]]/ig, ' ').replace(/\b(official (music )?video|lyrics?( video)?|audio)\b/ig, ' ').replace(/\s+/g, ' ').trim();
+        return t;
+      });
+  }
+
+  function startPicking(token) {
+    stopPicker();
+    pick = { token: token, title: '', marks: [], versions: [], at: 0, dur: 0, pos: 0, real: false, ctl: null, yt: null, tick: null, looked: false };
+    drawClip();
+    if (!token) { if ($('#clipPlayer')) $('#clipPlayer').innerHTML = ''; return; }
+    mountPicker(token);
+    if (/^s:(playlist|album|episode)/.test(token)) { pick.looked = true; drawClip(); return; }
+    songTitle(token).then(function (t) {
+      if (pick.token !== token) return;
+      pick.title = t;
+      if (!t) { pick.looked = true; drawClip(); return; }
+      return getJSON('https://lrclib.net/api/search?q=' + encodeURIComponent(t)).then(function (list) {
+        if (pick.token !== token) return;
+        pick.looked = true;
+        var got = {}, V = [];
+        (Array.isArray(list) ? list : []).forEach(function (x) {
+          if (!x || !x.syncedLyrics || !x.duration) return;
+          var marks = chorusTimes(x.syncedLyrics, x.trackName, x.duration), k = Math.round(x.duration / 3);
+          if (!marks.length) return;
+          if (got[k]) { got[k].n++; return; }
+          got[k] = { who: String(x.artistName || ''), name: String(x.trackName || ''), dur: x.duration, marks: marks, n: 1 };
+          V.push(got[k]);
+        });
+        pick.versions = V.slice(0, 8);
+        chooseVersion(bestVersion(), true);
+      });
+    });
+  }
+  /* The recording that matches the player's length, or else the commonest. */
+  function bestVersion() {
+    var V = pick.versions, best = 0;
+    V.forEach(function (v, i) {
+      if (pick.dur && pick.real) { if (Math.abs(v.dur - pick.dur) < Math.abs(V[best].dur - pick.dur)) best = i; }
+      else if (v.n > V[best].n) best = i;
+    });
+    return best;
+  }
+  /* The start only moves by itself while the sender has not chosen one. */
+  function chooseVersion(i, gently) {
+    var v = pick.versions[i];
+    pick.at = i;
+    if (v) {
+      pick.marks = v.marks;
+      if (!pick.real) pick.dur = v.dur;
+      if (!gently || !draft.start || draft.start === pick.auto) setStart(v.marks[0], true);
+    }
+    drawClip();
+  }
+  function setStart(sec, auto) {
+    draft.start = sec > 0 ? clock(sec) : '';
+    pick.auto = auto ? draft.start : null;
+    save();
+  }
+
+  function stopPicker() {
+    clearInterval(pick.tick);
+    try { if (pick.ctl) pick.ctl.destroy(); } catch (e) { /* already gone */ }
+    try { if (pick.yt && pick.yt.destroy) pick.yt.destroy(); } catch (e) { /* already gone */ }
+  }
+  /* The real player, in the workshop, so the sender can listen and choose. */
+  function mountPicker(token) {
+    var holder = $('#clipPlayer');
+    if (!holder) return;
+    holder.innerHTML = '<div id="clipSlot"></div>';
+    var mine = function () { return pick.token === token && holder.isConnected; };
+    if (token.charAt(0) === 's') {
+      withSpotify(function (api) {
+        if (!mine() || !$('#clipSlot')) return;
+        try {
+          api.createController($('#clipSlot'), { uri: spotifyUri(token), width: '100%', height: 80 }, function (ctl) {
+            if (!mine()) { try { ctl.destroy(); } catch (e) { /* gone */ } return; }
+            pick.ctl = ctl;
+            ctl.addListener('playback_update', function (e) {
+              var d = (e && e.data) || {};
+              if (mine()) heard((d.position || 0) / 1000, (d.duration || 0) / 1000, !d.isPaused);
+            });
+          });
+        } catch (e) { holder.innerHTML = ''; }
+      });
+    } else {
+      withYouTube(function () {
+        if (!mine() || !$('#clipSlot')) return;
+        pick.yt = new YT.Player('clipSlot', {
+          width: '100%', height: '190', videoId: token.slice(2), host: 'https://www.youtube-nocookie.com',
+          playerVars: { playsinline: 1, rel: 0 },
+          events: { onReady: function () { if (mine()) heard(0, pick.yt.getDuration(), false); } }
+        });
+        pick.tick = setInterval(function () {
+          if (!mine()) { clearInterval(pick.tick); return; }
+          if (pick.yt.getPlayerState && pick.yt.getPlayerState() === 1) heard(pick.yt.getCurrentTime(), pick.yt.getDuration(), true);
+        }, 400);
+      });
+    }
+  }
+  /* Every report from the player. Anything of half a minute is Spotify's own
+     sample, whose clock says nothing about the real song. */
+  function heard(pos, dur, playing) {
+    if (!dur) return;
+    var was = pick.real, sample = isSample(pick.token, dur);
+    pick.sample = sample;
+    pick.playing = playing;
+    if (!sample) {
+      pick.pos = pos;
+      if (!pick.real || Math.abs(pick.dur - dur) > 1.5) {
+        pick.real = true; pick.dur = dur;
+        if (pick.versions.length) { chooseVersion(bestVersion(), true); return; }
+      }
+    }
+    if (pick.seekTo != null && playing) {
+      var to = pick.seekTo; pick.seekTo = null;
+      if (!sample && pick.ctl) try { pick.ctl.seek(to); } catch (e) { /* cannot skip */ }
+    }
+    var end = pick.stopAt;
+    if (end && !sample && playing && pos >= end) {
+      pick.stopAt = 0;
+      try { if (pick.ctl) pick.ctl.pause(); else pick.yt.pauseVideo(); } catch (e) { /* it plays on */ }
+    }
+    if (!was && pick.real) drawClip(); else paintClip();
+  }
+  function isSample(token, dur) { return String(token).charAt(0) === 's' && dur > 0 && dur <= 31; }
+  function hearIt() {
+    var at = startSeconds(draft.start), len = clipSeconds(draft.clip);
+    pick.stopAt = len ? at + len : 0;
+    if (pick.ctl) {
+      pick.seekTo = at;
+      try { if (pick.playing) { pick.seekTo = null; pick.ctl.seek(at); } else if (pick.pos > 0) pick.ctl.resume(); else pick.ctl.play(); } catch (e) { /* nothing to play */ }
+    } else if (pick.yt && pick.yt.seekTo) { pick.yt.seekTo(at, true); pick.yt.playVideo(); }
+    else toast('The player is still loading.');
+  }
+
+  function withSpotify(go) {
+    if (spotifyApi) { go(spotifyApi); return; }
+    spotifyQueue.push(go);
+    loadSpotifyApi();
+  }
+  var ytQueue = [];
+  function withYouTube(go) {
+    if (window.YT && YT.Player) { go(); return; }
+    ytQueue.push(go);
+    if (document.getElementById('ytApi')) return;
+    window.onYouTubeIframeAPIReady = function () { ytQueue.splice(0).forEach(function (f) { f(); }); };
+    var sc = document.createElement('script');
+    sc.id = 'ytApi'; sc.src = 'https://www.youtube.com/iframe_api';
+    document.head.appendChild(sc);
+  }
+
+  /* The box itself. Built once per change, and only repainted while playing. */
+  function drawClip() {
+    var box = $('#clipBody');
+    if (!box) return;
+    $('#clipBox').hidden = !draft.song;
+    if (!draft.song) { box.innerHTML = ''; return; }
+    var max = pick.dur ? Math.max(30, Math.floor(pick.dur) - 5) : 0;
+    var V = pick.versions;
+    box.innerHTML =
+      '<div class="pills" id="clipMarks"></div>' +
+      (max ? '<div class="track"><div class="lane"><i class="part"></i><i class="now"></i>' +
+          pick.marks.map(function (m) { return '<i class="mk" style="left:' + n2(m / pick.dur * 100) + '%"></i>'; }).join('') + '</div>' +
+          '<input type="range" id="clipRange" min="0" max="' + max + '" step="1" aria-label="Where the song starts"><div class="ends"><span>0:00</span><span>' + clock(pick.dur) + '</span></div></div>' : '') +
+      '<div class="nudge"><button type="button" class="pill" id="clipBack" aria-label="Five seconds earlier">&minus;5s</button>' +
+        '<input type="text" id="f-start" maxlength="7" inputmode="text" placeholder="0:00" aria-label="Start the song at">' +
+        '<button type="button" class="pill" id="clipOn" aria-label="Five seconds later">+5s</button>' +
+        '<button type="button" class="btn sun sm" id="clipHear">&#9654;&#xFE0E; Hear it</button>' +
+        '<button type="button" class="pill" id="clipHere">Start where it is now</button></div>' +
+      '<span class="lbl" style="margin-top:4px">How much plays</span><div class="pills" id="clipLen"></div>' +
+      (V.length > 1 ? '<label class="hint" for="clipVer">Chorus in the wrong place? Pick the right recording.</label><select id="clipVer">' +
+        V.map(function (v, i) { return '<option value="' + i + '"' + (i === pick.at ? ' selected' : '') + '>' + esc(v.name + ', ' + v.who).slice(0, 70) + ' (' + clock(v.dur) + ')</option>'; }).join('') + '</select>' : '') +
+      '<span class="hint" id="startNote"></span>';
+
+    var marks = $('#clipMarks');
+    pick.marks.concat([0]).forEach(function (m, i) {
+      var b = document.createElement('button');
+      b.type = 'button'; b.className = 'pill'; b.setAttribute('data-at', m);
+      b.textContent = m ? (i ? 'Chorus ' + (i + 1) : 'Chorus') + ' \u00B7 ' + clock(m) : 'From the top';
+      b.addEventListener('click', function () { setStart(m); paintClip(); hearIt(); });
+      marks.appendChild(b);
+    });
+    CLIPS.forEach(function (c) {
+      var b = document.createElement('button');
+      b.type = 'button'; b.className = 'pill'; b.textContent = c[1]; b.setAttribute('data-len', c[0]);
+      b.addEventListener('click', function () { draft.clip = c[0]; save(); paintClip(); });
+      $('#clipLen').appendChild(b);
+    });
+    var step = function (by) { setStart(Math.max(0, Math.min(max || 5999, startSeconds(draft.start) + by))); paintClip(); };
+    $('#clipBack').addEventListener('click', function () { step(-5); });
+    $('#clipOn').addEventListener('click', function () { step(5); });
+    $('#clipHear').addEventListener('click', hearIt);
+    $('#clipHere').addEventListener('click', function () { setStart(Math.floor(pick.pos)); paintClip(); toast('Starts at ' + (draft.start || '0:00')); });
+    if ($('#clipRange')) $('#clipRange').addEventListener('input', function (e) { setStart(+e.target.value); paintClip(); });
+    if ($('#clipVer')) $('#clipVer').addEventListener('change', function (e) { chooseVersion(+e.target.value, false); });
+    $('#f-start').addEventListener('input', function (e) { draft.start = e.target.value.trim(); pick.auto = null; save(); paintClip(true); });
+    paintClip();
+  }
+  function paintClip(typing) {
+    var box = $('#clipBody');
+    if (!box || !box.firstChild) return;
+    var at = startSeconds(draft.start), len = clipSeconds(draft.clip), D = pick.dur;
+    if (!typing && document.activeElement !== $('#f-start')) $('#f-start').value = draft.start || '';
+    if ($('#clipRange')) {
+      $('#clipRange').value = at;
+      var part = box.querySelector('.part'), now = box.querySelector('.now');
+      part.style.left = n2(at / D * 100) + '%';
+      part.style.width = n2(Math.min(D - at, len || D) / D * 100) + '%';
+      now.hidden = !(pick.real && pick.pos > 0);
+      now.style.left = n2(pick.pos / D * 100) + '%';
+    }
+    [].forEach.call(box.querySelectorAll('[data-at]'), function (b) { b.setAttribute('aria-pressed', String(+b.getAttribute('data-at') === at)); });
+    [].forEach.call(box.querySelectorAll('[data-len]'), function (b) { b.setAttribute('aria-pressed', String(b.getAttribute('data-len') === String(draft.clip || ''))); });
+    $('#clipHere').hidden = !(pick.real && pick.pos > 1);
+    var n = $('#startNote'), spot = draft.song.charAt(0) === 's', say = '';
+    if (draft.start && !at && !/^0?:?0+$/.test(draft.start)) say = 'Write the time as 1:04, or as a number of seconds. ';
+    else if (!pick.looked) say = 'Looking for the chorus... ';
+    else if (!pick.marks.length) say = 'The chorus could not be found for this one. Press play, then move the slider to the part you love. ';
+    if (spot) say += pick.sample
+      ? 'You are hearing Spotify\u2019s own 30-second sample, because this browser is not signed in to Spotify. Your start time is saved.'
+      : 'People signed in to Spotify hear the part you picked. Everyone else hears the 30 seconds Spotify chose. For the same part for everyone, use a YouTube link.';
+    else say += 'Everyone hears the part you picked. YouTube may show an advert first.';
+    n.textContent = say;
+  }
+
+  /* Called whenever the song tab comes on screen. What was already found out
+     about the song is kept; only the player has to be put back. */
+  function showPicker() {
+    if (!$('#clipBox')) return;
+    if (!draft.song) { drawClip(); return; }
+    if (pick.token !== draft.song) { startPicking(draft.song); return; }
+    if ($('#clipSlot') || $('#clipPlayer').firstChild) return;
+    stopPicker();
+    pick.ctl = pick.yt = null; pick.pos = 0; pick.playing = false;
+    drawClip();
+    mountPicker(draft.song);
   }
 
   /* ---------------- reply ---------------- */
@@ -1304,7 +1631,7 @@
      kept empty rather than removed so that every card sent before still opens. */
   var FIELDS = ['to', 'from', 'headline', 'message', 'colour', 'pattern', 'tune',
     'photo', 'song', 'reply', 'pen', 'sheet', 'style', 'front', 'start', 'until', 'fit',
-    'ink', 'seal', 'ps', 'dateline', 'coupon', 'ask', 'scratch', 'hink'];
+    'ink', 'seal', 'ps', 'dateline', 'coupon', 'ask', 'scratch', 'hink', 'clip'];
 
   function packField(v) {
     return encodeURIComponent(String(v == null ? '' : v))
@@ -1332,6 +1659,7 @@
         d.style = d.style || 'classic';
         d.ink = INKS[d.ink] ? d.ink : 'natural';
         d.hink = INKS[d.hink] ? d.hink : '';
+        d.clip = clipSeconds(d.clip) ? d.clip : '';
         d.seal = SEALS[d.seal] ? d.seal : 'initial';
         return d;
       } catch (e) { return null; }
@@ -1346,7 +1674,7 @@
         pattern: a[5] || 'none', photo: a[7] || '', song: a[8] || '',
         reply: a[9] || '', pen: a[10] || 'caveat', sheet: a[11] || 'cream',
         style: a[12] || 'classic', front: '', start: '', until: '', fit: '', shot: '',
-        ink: 'natural', seal: 'initial', ps: '', hink: '' };
+        ink: 'natural', seal: 'initial', ps: '', hink: '', clip: '' };
     } catch (e) { return null; }
   }
   function cardUrl(d) {
@@ -2048,9 +2376,10 @@
      allows sound. The script is fetched while the envelope is still shut, so
      it is ready by the time the letter is out. If the script never arrives,
      the ordinary embed is shown and the listener presses play. */
-  var spotifyApi = null, songWanted = null, spotifyCtl = null;
+  var spotifyApi = null, songWanted = null, spotifyCtl = null, spotifyQueue = [];
   window.onSpotifyIframeApiReady = function (api) {
     spotifyApi = api;
+    spotifyQueue.splice(0).forEach(function (f) { f(api); });
     if (songWanted) mountSpotify();
   };
   function loadSpotifyApi() {
@@ -2065,20 +2394,30 @@
     var want = songWanted;
     if (!box || !spotifyApi || !want) return;
     songWanted = null;
-    var started = false, sought = false;
+    var started = false, sought = false, ended = false;
     try {
       spotifyApi.createController(box, { uri: want.uri, width: '100%', height: 152 }, function (ctl) {
         spotifyCtl = ctl;
         var press = function () { try { ctl.play(); } catch (e) { /* the nudge below */ } };
-        ctl.addListener('ready', function () { press(); setTimeout(press, 900); });
+        ctl.addListener('ready', function () { press(); setTimeout(function () { if (!started) press(); }, 900); });
         ctl.addListener('playback_update', function (e) {
           var d = (e && e.data) || e || {};
           if (d.isPaused === false) {
             started = true;
             playNudge(false);
-            if (!sought && want.start > 0) {
+            /* Spotify's own 30-second sample has a clock of its own, so it is
+               left alone. The real song goes to the chosen part, and rests
+               when that part is over. Pressing play carries on from there. */
+            var dur = (d.duration || 0) / 1000, pos = (d.position || 0) / 1000;
+            if (!dur || isSample(want.token, dur)) return;
+            if (!sought) {
               sought = true;
-              try { ctl.seek(want.start); } catch (err) { /* previews cannot skip */ }
+              if (want.start > 0 && want.start < dur - 5) { try { ctl.seek(want.start); } catch (err) { /* it plays from the top */ } }
+              return;
+            }
+            if (want.clip && !ended && pos >= want.start + want.clip && pos < want.start + want.clip + 20) {
+              ended = true;
+              try { ctl.pause(); } catch (err) { /* it plays on */ }
             }
           }
         });
@@ -2111,6 +2450,7 @@
   function renderCard(d, opts) {
     opts = opts || {};
     clearTimeout(nudgeTimer);
+    stopPicker(); pick.ctl = pick.yt = null;
     fireworksStop();
     /* Every card opens under the New Year sky, whatever paper it is on. */
     applyTheme(true);
@@ -2296,7 +2636,7 @@
         '<span class="sign"><span>&mdash; ' + esc(d.from) + '</span>' +
           '<svg viewBox="0 0 200 12" preserveAspectRatio="none" aria-hidden="true"><path d="M3 8 C 40 1, 80 12, 120 5 S 180 3, 197 7"/></svg></span>' +
         replyBox(d) +
-        songEmbed(d.song, d.start) +
+        songEmbed(d.song, d.start, d.clip) +
       '</div>' +
       '<div class="pills" style="justify-content:center">' +
         '<button class="btn sun sm" id="savePic">Save as a picture</button>' +
@@ -2376,7 +2716,7 @@
     }
 
     if (d.song && d.song.charAt(0) === 's') {
-      songWanted = { uri: spotifyUri(d.song), token: d.song, start: startSeconds(d.start) };
+      songWanted = { uri: spotifyUri(d.song), token: d.song, start: startSeconds(d.start), clip: clipSeconds(d.clip) };
       if (spotifyApi) mountSpotify();
       else {
         loadSpotifyApi();
@@ -3190,6 +3530,7 @@
       $('#pane-' + t[0]).hidden = t[0] !== id;
       $('#tab-' + t[0]).setAttribute('aria-selected', String(t[0] === id));
     });
+    if (id === 'extras') showPicker();
   }
   function wireShop() {
     [].forEach.call(document.querySelectorAll('#tabs .tab'), function (b, i) {
@@ -3305,11 +3646,10 @@
           pane('extras',
           '<div class="field"><label class="lbl" for="f-song">Song</label>' +
             '<input type="text" id="f-song" placeholder="Paste a Spotify or YouTube link">' +
-            '<span class="hint" id="songNote">Starts playing the moment the letter opens. YouTube may show an advert first on a free account; Spotify never does, but gives a 30-second taste unless they are signed in.</span>' +
+            '<span class="hint" id="songNote"></span>' +
             '<div id="songSwap"></div>' +
-            '<label class="lbl" for="f-start" style="margin-top:6px">Start the song at</label>' +
-            '<input type="text" id="f-start" maxlength="7" placeholder="1:04 or 64">' +
-            '<span class="hint" id="startNote">Skips to the good part. Leave empty to start from the beginning.</span></div>' +
+          '</div>' +
+          '<div class="clip" id="clipBox" hidden><span class="lbl">Which part plays?</span><div id="clipPlayer"></div><div id="clipBody"></div></div>' +
           '<div class="field"><label class="lbl" for="f-reply">Reply to</label>' +
             '<input type="text" id="f-reply" maxlength="60" placeholder="233241234567 or you@email.com">' +
             '<span class="hint" id="replyNote">Adds a box where they can write back. A phone number needs its country code, no + or spaces.</span></div>' +
@@ -3434,21 +3774,20 @@
 
     var songIn = $('#f-song');
     songIn.value = songUrl(draft.song);
+    var songWait = null;
     songIn.addEventListener('input', function () {
-      var raw = songIn.value.trim();
-      draft.song = songToken(raw);
-      startNote();
+      var raw = songIn.value.trim(), next = songToken(raw);
+      if (next !== draft.song) {
+        draft.song = next; draft.start = '';
+        clearTimeout(songWait);
+        songWait = setTimeout(function () { startPicking(draft.song); }, 350);
+      }
       songNote(raw);
+      save();
     });
     songNote(songIn.value.trim());
-
-    var startIn = $('#f-start');
-    startIn.value = draft.start || '';
-    startIn.addEventListener('input', function () {
-      draft.start = startIn.value.trim();
-      startNote();
-    });
-    startNote();
+    drawClip();
+    if (tab === 'extras') showPicker();
 
     var replyIn = $('#f-reply');
     replyIn.value = draft.reply || '';
@@ -3516,60 +3855,19 @@
     ensureAllPens();
   }
 
-  /* Says plainly what each kind of link can and cannot do, and offers the way
-     across when it matters. */
   function songNote(raw) {
     var n = $('#songNote'), swap = $('#songSwap');
     if (!n) return;
-    if (swap) swap.innerHTML = '';
-    if (!raw) {
-      n.textContent = 'Starts playing the moment the letter opens. YouTube may show an advert first on a free account; Spotify never does, but gives a 30-second taste unless they are signed in.';
-      return;
-    }
-    if (!draft.song) {
-      n.textContent = 'That is not a Spotify or YouTube link yet.';
-      return;
-    }
-    if (draft.song.charAt(0) === 'y') {
-      n.textContent = 'YouTube track found. It starts on its own when the letter opens. On a free YouTube account it may play an advert first; Spotify never does.';
-      return;
-    }
-    n.textContent = 'Spotify track found. It is told to start when the letter opens. Not signed in to Spotify, they hear a 30-second taste; signed in, the whole song.';
-    spotifyTitle(draft.song).then(function (title) {
-      if (!swap || !title || draft.song.charAt(0) !== 's') return;
-      swap.innerHTML = '<a class="btn ghost sm" target="_blank" rel="noopener" style="margin-top:7px" href="' +
-        'https://www.youtube.com/results?search_query=' + encodeURIComponent(title) + '">' +
-        'Prefer the full song for everyone? Find "' + esc(title.slice(0, 32)) + '" on YouTube</a>';
+    swap.innerHTML = '';
+    n.textContent = !raw ? 'Plays when the letter opens. We look for the chorus, and you choose the part.'
+      : !draft.song ? 'That is not a Spotify or YouTube link yet.' : '';
+    if (!draft.song || draft.song.charAt(0) !== 's') return;
+    var token = draft.song;
+    songTitle(token).then(function (title) {
+      if (!title || draft.song !== token || !swap.isConnected) return;
+      swap.innerHTML = '<a class="pill" target="_blank" rel="noopener" style="display:inline-block;color:inherit;text-decoration:none" href="' +
+        'https://www.youtube.com/results?search_query=' + encodeURIComponent(title) + '">Find “' + esc(title.slice(0, 32)) + '” on YouTube</a>';
     });
-  }
-
-  /* Spotify's oEmbed tells us the track name without an account or a key. */
-  function spotifyTitle(token) {
-    var path = token.slice(2);
-    var stop = new AbortController();
-    var timer = setTimeout(function () { stop.abort(); }, 5000);
-    return fetch('https://open.spotify.com/oembed?url=' +
-        encodeURIComponent('https://open.spotify.com/' + path), { signal: stop.signal })
-      .then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (j) { clearTimeout(timer); return (j && j.title) ? String(j.title) : ''; })
-      .catch(function () { clearTimeout(timer); return ''; });
-  }
-
-  function startNote() {
-    var n = $('#startNote');
-    if (!n) return;
-    var secs = startSeconds(draft.start);
-    if (!draft.start) {
-      n.textContent = 'Skips to the good part. Leave empty to start from the beginning.';
-    } else if (!secs) {
-      n.textContent = 'Write it as 1:04, or as a number of seconds.';
-    } else if (draft.song && draft.song.charAt(0) === 's') {
-      var m2 = Math.floor(secs / 60), s2 = secs % 60;
-      n.textContent = 'Spotify is asked to skip to ' + m2 + ':' + (s2 < 10 ? '0' : '') + s2 + ' once it starts. That only works for the whole song, so for listeners signed in to Spotify.';
-    } else {
-      var mm = Math.floor(secs / 60), ss = secs % 60;
-      n.textContent = 'Starts at ' + mm + ':' + (ss < 10 ? '0' : '') + ss + '.';
-    }
   }
 
   /* A card with no name and no words is not a card yet. */
